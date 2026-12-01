@@ -46,6 +46,13 @@ export const BAY_COUNT = 5; // client LOBBY.platforms
 export const PARTY_MAX = 4; // client PARTY.sizes max
 export const DIFFICULTIES = ["tutorial", "normal", "hard", "nightmare"] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
+// Solo-only rides (client DIFFICULTY[id].solo): the tutorial is a practice ride for one player
+// from the first car, so its party is always size 1 (no Friends Only, no checkpoint start).
+export const SOLO_DIFFICULTIES: readonly Difficulty[] = ["tutorial"];
+// The new-player guide (client store.js `tutorial`): "" = not decided yet (offer the tutorial),
+// "done" = finished it, "skipped" = chose to skip it.
+export const TUTORIAL_STATES = ["", "done", "skipped"] as const;
+export type TutorialState = (typeof TUTORIAL_STATES)[number];
 export const DECIDE_MS = 30 * 1000; // the leader's Create Party window auto-cancels after this
 export const DEPART_MS = 15 * 1000; // an open party waits this long for others to step in
 export const SOLO_DEPART_MS = 5 * 1000; // a 1-player party leaves sooner

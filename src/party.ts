@@ -9,6 +9,7 @@ import {
   FULL_DEPART_MS,
   PARTY_MAX,
   SOLO_DEPART_MS,
+  SOLO_DIFFICULTIES,
   WAGONS_MAX,
   type Difficulty,
 } from "./constants.js";
@@ -22,7 +23,10 @@ import { BayState, type PlayerState, type WorldState } from "./rooms/schema/Worl
 // their own team inside the wagon.
 //
 // Client -> server: enterBay { bay }, leaveBay, createParty { size, difficulty, endless,
-// friendsOnly, startAt, friends: [userId] }, cancelParty.
+// friendsOnly, startAt, friends: [userId] }, cancelParty, rideAgain { bay, difficulty, endless,
+// friendsOnly, startAt } (results screen: once every teammate still on the run has voted, they
+// all board again together with a new party id and seed), startTutorial (the new-player guide:
+// a solo tutorial ride right away).
 // Server -> client: bayJoined { bay, leader }, bayRefused { bay, reason: "deciding" | "full" |
 // "friends" | "busy" }, partyCancelled { bay, reason: "timeout" | "cancelled" }, board { ... }.
 
@@ -42,6 +46,7 @@ export interface CreateOptions {
 }
 
 const isDifficulty = (v: unknown): v is Difficulty => typeof v === "string" && (DIFFICULTIES as readonly string[]).includes(v);
+const isSolo = (d: Difficulty) => SOLO_DIFFICULTIES.includes(d);
 
 function send(client: Client | undefined, type: string, payload: unknown) {
   try {
@@ -51,9 +56,19 @@ function send(client: Client | undefined, type: string, payload: unknown) {
   }
 }
 
+export interface RideOptions {
+  bay: number;
+  difficulty: Difficulty;
+  endless: boolean;
+  friendsOnly: boolean;
+  startAt: number;
+}
+
 export class Parties {
   // bay index -> the leader's friend ids (Friends Only parties). Not synced: only gates joins.
   private friends = new Map<number, Set<string>>();
+  // party id -> the run options of a Ride Again vote in progress.
+  private again = new Map<string, RideOptions>();
 
   constructor(private host: PartyHost) {
     for (let i = 0; i < BAY_COUNT; i++) host.state.bays.push(new BayState());
@@ -139,13 +154,16 @@ export class Parties {
     if (!p || i < 0) return;
     const b = this.bays[i];
     if (b.phase !== "deciding" || b.leader !== sid) return;
-    const size = typeof o?.size === "number" && Number.isInteger(o.size) ? Math.min(PARTY_MAX, Math.max(1, o.size)) : 1;
+    const difficulty: Difficulty = isDifficulty(o?.difficulty) ? o.difficulty : "normal";
+    // The tutorial is a solo practice ride: whatever size was asked for, it is a party of one.
+    const solo = isSolo(difficulty);
+    const size = solo ? 1 : typeof o?.size === "number" && Number.isInteger(o.size) ? Math.min(PARTY_MAX, Math.max(1, o.size)) : 1;
     b.size = size;
-    b.difficulty = isDifficulty(o?.difficulty) ? o.difficulty : "normal";
+    b.difficulty = difficulty;
     // Endless is a setting on top of a difficulty, not for the tutorial.
     b.endless = o?.endless === true && b.difficulty !== "tutorial";
     b.friendsOnly = o?.friendsOnly === true && size > 1;
-    b.startAt = typeof o?.startAt === "number" && Number.isInteger(o.startAt) ? Math.min(WAGONS_MAX, Math.max(1, o.startAt)) : 1;
+    b.startAt = !solo && typeof o?.startAt === "number" && Number.isInteger(o.startAt) ? Math.min(WAGONS_MAX, Math.max(1, o.startAt)) : 1;
     if (b.friendsOnly) {
       const ids = Array.isArray(o?.friends) ? o.friends.filter((f): f is string => typeof f === "string" && f.length <= 128).slice(0, FRIENDS_MAX) : [];
       this.friends.set(i, new Set(ids));
@@ -153,6 +171,16 @@ export class Parties {
     b.phase = "open";
     b.cancelAt = 0;
     b.departAt = Date.now() + (size === 1 ? SOLO_DEPART_MS : DEPART_MS);
+  }
+
+  // The new-player guide's "Start Tutorial" (client party.startTutorial): a solo practice ride at
+  // once, from wherever the player stands in the lobby (out of any bay first).
+  tutorial(client: Client) {
+    const sid = client.sessionId;
+    const p = this.player(sid);
+    if (!p || p.scene !== "lobby") return;
+    if (p.bay >= 0) this.leave(sid);
+    this.board([sid], { bay: 0, difficulty: "tutorial", endless: false, friendsOnly: false, startAt: 1 });
   }
 
   // The leader closed the window (Cancel / X): the bay frees up; they must step out and in again.
@@ -184,28 +212,66 @@ export class Parties {
     const b = this.bays[i];
     const members = this.members(i);
     if (!members.length) return this.reset(i);
+    this.board(members, { bay: i, difficulty: b.difficulty as Difficulty, endless: b.endless, friendsOnly: b.friendsOnly, startAt: b.startAt });
+    this.reset(i);
+  }
+
+  // Sends these players off together: one party id and seed (the run is dressed from the seed).
+  private board(members: string[], o: RideOptions) {
     const partyId = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
     const seed = (Math.random() * 2 ** 31) | 0;
     const names = members.map((sid) => this.player(sid)?.username || "Player");
     const msg = {
       partyId,
       seed,
-      bay: i,
-      difficulty: b.difficulty,
-      endless: b.endless,
-      startAt: b.startAt,
+      bay: o.bay,
+      difficulty: o.difficulty,
+      endless: o.endless,
+      startAt: o.startAt,
       size: members.length,
       // Friends Only: everyone else in the bay is a friend of the leader (+5% Coins each).
-      friends: b.friendsOnly ? members.length - 1 : 0,
+      friends: o.friendsOnly ? members.length - 1 : 0,
       members: names,
     };
     for (const sid of members) {
       const p = this.player(sid)!;
       p.party = partyId;
       p.scene = "run";
-      p.wagon = Math.max(0, b.startAt - 1);
+      p.run = "loading";
+      p.again = false;
+      p.wagon = Math.max(0, o.startAt - 1);
       send(this.host.clientOf(sid), "board", msg);
     }
-    this.reset(i);
+  }
+
+  // Results screen: Ride Again. The run options come from the voter (every teammate has the same).
+  rideAgain(sid: string, o: CreateOptions & { bay?: unknown }) {
+    const p = this.player(sid);
+    if (!p || p.scene !== "run" || !p.party) return;
+    p.again = true;
+    const difficulty = isDifficulty(o?.difficulty) ? o.difficulty : "normal";
+    this.again.set(p.party, {
+      bay: typeof o?.bay === "number" && Number.isInteger(o.bay) ? Math.min(BAY_COUNT - 1, Math.max(0, o.bay)) : 0,
+      difficulty,
+      endless: o?.endless === true && difficulty !== "tutorial",
+      friendsOnly: o?.friendsOnly === true && !isSolo(difficulty),
+      startAt: !isSolo(difficulty) && typeof o?.startAt === "number" && Number.isInteger(o.startAt) ? Math.min(WAGONS_MAX, Math.max(1, o.startAt)) : 1,
+    });
+    this.checkAgain(p.party);
+  }
+
+  // Everyone of this party still on the run (and connected) has voted: they ride again. Also called
+  // when someone leaves the run, since the rest may all have voted already.
+  checkAgain(party: string): void {
+    if (!party || !this.again.has(party)) return;
+    const mates: string[] = [];
+    this.host.state.players.forEach((p, sid) => {
+      if (p.party === party && p.scene === "run" && !p.away) mates.push(sid);
+    });
+    if (!mates.length) return void this.again.delete(party);
+    if (!mates.every((sid) => this.player(sid)!.again)) return;
+    const o = this.again.get(party)!;
+    this.again.delete(party);
+    this.board(mates, o);
   }
 }

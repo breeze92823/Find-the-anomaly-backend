@@ -22,6 +22,12 @@ export const PlayerState = schema(
     // The party this player rides with ("" = none). Set by the server when a bay departs.
     party: t.string().default(""),
     wagon: t.uint8().default(0), // 0-based wagon of the run (message `runState`)
+    // Where the player is in the run (message `runStatus`): "" (lobby), "loading" (boarded, the
+    // wagon still loading: set by the server at departure), "ready" (riding), "out" (shot a
+    // passenger: spectating the team), "won" / "lost" / "cashed" (the run is over for them: the results screen; cashed = left at a
+    // station stop with the streak pot).
+    run: t.string().default(""),
+    again: t.boolean().default(false), // voted Ride Again on the results screen (message `rideAgain`)
     bay: t.int8().default(-1), // platform bay (0-based) the player is waiting in, -1 = none
     away: t.boolean().default(false), // connection dropped, waiting RECONNECT_SECONDS: not drawn
   },

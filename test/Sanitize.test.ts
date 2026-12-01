@@ -39,6 +39,14 @@ describe("sanitizeProgress", () => {
     assert.strictEqual(sanitizeProgress({ quests: { day: "yesterday", progress: {}, claimed: {} } })!.quests, undefined);
   });
 
+  it("keeps the new-player guide state only when it is a known one", () => {
+    assert.strictEqual(sanitizeProgress({ tutorial: "done" })!.tutorial, "done");
+    assert.strictEqual(sanitizeProgress({ tutorial: "skipped" })!.tutorial, "skipped");
+    assert.strictEqual(sanitizeProgress({ tutorial: "" })!.tutorial, "");
+    assert.strictEqual(sanitizeProgress({ tutorial: "hacked" })!.tutorial, undefined);
+    assert.strictEqual(sanitizeProgress({ tutorial: 1 })!.tutorial, undefined);
+  });
+
   it("mirrors the leaderboard stats", () => {
     const patch = sanitizeProgress({ stats: { coinsEarned: 900, wins: 4, bestWagon: 7, platforms: [] }, index: ["neck", "eyes", "jaw"] })!;
     assert.deepStrictEqual(boardMirrors(patch), { coinsEarned: 900, wins: 4, bestWagon: 7, found: 3 });

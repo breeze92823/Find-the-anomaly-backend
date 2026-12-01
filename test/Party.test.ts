@@ -82,6 +82,60 @@ describe("parties", () => {
     assert.strictEqual(bay.phase, "empty");
   });
 
+  it("makes the tutorial a solo ride from the first car, whatever was asked", async () => {
+    const room = await colyseus.createRoom<WorldState>("world", {});
+    const a = await colyseus.connectTo(room, { userId: "guest-a", username: "Jaye" });
+    const b = await colyseus.connectTo(room, { userId: "guest-b", username: "Bo" });
+    const boards: any[] = [];
+    let refused: any = null;
+    for (const x of [a, b]) quiet(x);
+    a.onMessage("board", (m: any) => boards.push(m));
+    b.onMessage("bayRefused", (m: any) => (refused = m));
+    a.send("enterBay", { bay: 1 });
+    await sleep(50);
+    a.send("createParty", { size: 4, difficulty: "tutorial", endless: true, friendsOnly: true, startAt: 5 });
+    await sleep(50);
+    const bay = room.state.bays[1];
+    assert.strictEqual(bay.phase, "open");
+    assert.strictEqual(bay.difficulty, "tutorial");
+    assert.strictEqual(bay.size, 1);
+    assert.strictEqual(bay.endless, false);
+    assert.strictEqual(bay.friendsOnly, false);
+    assert.strictEqual(bay.startAt, 1);
+    b.send("enterBay", { bay: 1 });
+    await sleep(50);
+    assert.strictEqual(refused?.reason, "full");
+    bay.departAt = Date.now() - 1;
+    await sleep(400);
+    assert.strictEqual(boards.length, 1);
+    assert.strictEqual(boards[0].size, 1);
+    assert.strictEqual(boards[0].startAt, 1);
+    assert.deepStrictEqual(boards[0].members, ["Jaye"]);
+  });
+
+  it("boards a solo tutorial straight from the lobby on startTutorial", async () => {
+    const room = await colyseus.createRoom<WorldState>("world", {});
+    const a = await colyseus.connectTo(room, { userId: "guest-a", username: "Jaye" });
+    const boards: any[] = [];
+    quiet(a);
+    a.onMessage("board", (m: any) => boards.push(m));
+    a.send("enterBay", { bay: 3 });
+    await sleep(50);
+    a.send("startTutorial");
+    await sleep(80);
+    assert.strictEqual(boards.length, 1);
+    assert.strictEqual(boards[0].difficulty, "tutorial");
+    assert.strictEqual(boards[0].size, 1);
+    const pa = room.state.players.get(a.sessionId)!;
+    assert.strictEqual(pa.scene, "run");
+    assert.strictEqual(pa.bay, -1);
+    assert.strictEqual(room.state.bays[3].phase, "empty");
+    // Already riding: ignored.
+    a.send("startTutorial");
+    await sleep(80);
+    assert.strictEqual(boards.length, 1);
+  });
+
   it("keeps Friends Only parties to the leader's friends", async () => {
     const room = await colyseus.createRoom<WorldState>("world", {});
     const a = await colyseus.connectTo(room, { userId: "u-a", username: "Jaye" });
@@ -143,6 +197,48 @@ describe("parties", () => {
     await sleep(60);
     assert.deepStrictEqual(got.b, [{ type: "kill", wagon: 2, index: 1, from: "Jaye" }]);
     assert.strictEqual(got.o.length, 0);
+  });
+
+  it("tracks run status and boards the party again once everyone still riding votes Ride Again", async () => {
+    const room = await colyseus.createRoom<WorldState>("world", {});
+    const a = await colyseus.connectTo(room, { userId: "guest-a", username: "Jaye" });
+    const b = await colyseus.connectTo(room, { userId: "guest-b", username: "Bo" });
+    const c = await colyseus.connectTo(room, { userId: "guest-c", username: "Cy" });
+    const boards: Record<string, any[]> = { a: [], b: [], c: [] };
+    for (const x of [a, b, c]) quiet(x);
+    a.onMessage("board", (m: any) => boards.a.push(m));
+    b.onMessage("board", (m: any) => boards.b.push(m));
+    c.onMessage("board", (m: any) => boards.c.push(m));
+    for (const x of [a, b, c]) {
+      const p = room.state.players.get(x.sessionId)!;
+      p.party = "p1";
+      p.scene = "run";
+      p.run = "loading";
+    }
+    a.send("runStatus", { status: "ready" });
+    b.send("runStatus", { status: "bogus" });
+    await sleep(50);
+    assert.strictEqual(room.state.players.get(a.sessionId)!.run, "ready");
+    assert.strictEqual(room.state.players.get(b.sessionId)!.run, "loading");
+
+    const opts = { bay: 1, difficulty: "hard", endless: false, friendsOnly: false, startAt: 1 };
+    a.send("rideAgain", opts);
+    b.send("rideAgain", opts);
+    await sleep(60);
+    assert.strictEqual(boards.a.length, 0); // Cy has not voted yet
+    c.send("leaveRun"); // ...and goes back to the station instead
+    await sleep(60);
+    assert.strictEqual(boards.a.length, 1);
+    assert.strictEqual(boards.b.length, 1);
+    assert.strictEqual(boards.c.length, 0);
+    assert.strictEqual(boards.a[0].size, 2);
+    assert.strictEqual(boards.a[0].difficulty, "hard");
+    assert.strictEqual(boards.a[0].partyId, boards.b[0].partyId);
+    assert.notStrictEqual(boards.a[0].partyId, "p1");
+    const pa = room.state.players.get(a.sessionId)!;
+    assert.strictEqual(pa.run, "loading");
+    assert.strictEqual(pa.again, false);
+    assert.strictEqual(room.state.players.get(c.sessionId)!.run, "");
   });
 
   it("bounds poses", async () => {

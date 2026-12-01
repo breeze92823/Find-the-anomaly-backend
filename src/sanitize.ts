@@ -1,4 +1,4 @@
-import { COINS_MAX, COUNTER_MAX, DAY_PATTERN, ID_LIST_MAX, ID_PATTERN, KEYS_MAX, PLATFORMS_MAX, WAGONS_MAX } from "./constants.js";
+import { COINS_MAX, COUNTER_MAX, DAY_PATTERN, ID_LIST_MAX, ID_PATTERN, KEYS_MAX, PLATFORMS_MAX, TUTORIAL_STATES, WAGONS_MAX, type TutorialState } from "./constants.js";
 import type { PlayerDoc } from "./db.js";
 
 export function finite(v: unknown): v is number {
@@ -103,6 +103,7 @@ export function sanitizeProgress(raw: unknown): Partial<PlayerDoc> | null {
   if (typeof raw.conductorBundle === "boolean") out.conductorBundle = raw.conductorBundle;
   if (raw.index !== undefined) out.index = sanitizeIds(raw.index);
   if (raw.cleared !== undefined) out.cleared = sanitizeNumbers(raw.cleared, WAGONS_MAX);
+  if (typeof raw.tutorial === "string" && (TUTORIAL_STATES as readonly string[]).includes(raw.tutorial)) out.tutorial = raw.tutorial as TutorialState;
   if (finite(raw.lastSeen)) out.lastSeen = clampInt(raw.lastSeen, Date.now() + 10 * 60 * 1000);
   return out;
 }

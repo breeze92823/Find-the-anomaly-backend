@@ -1,6 +1,6 @@
 import { MongoClient, type Collection } from "mongodb";
 
-import { LEADERBOARD_STATS } from "./constants.js";
+import { LEADERBOARD_STATS, type TutorialState } from "./constants.js";
 
 // Bloxity Legion hosting injects MONGODB_URI per game+channel -- an isolated database with
 // scoped credentials. A local `npm start` normally has no Mongo reachable, so a missing or
@@ -22,6 +22,7 @@ export interface PlayerDoc {
   conductorBundle?: boolean;
   index?: string[]; // anomaly ids found (client run/anomalies.js)
   cleared?: number[]; // wagon numbers (1-based) cleared at least once
+  tutorial?: TutorialState; // the new-player guide: "" offer it, "done" finished, "skipped"
   // Leaderboard mirrors (leaderboard.ts): top-level so they can be indexed and ranked.
   // Only ever go up ($max), so a stale save can't lower a rank.
   coinsEarned?: number;

@@ -18,6 +18,8 @@ import { getPlayers, type PlayerDoc } from "../db.js";
 import { boardMirrors, sanitizeProgress } from "../sanitize.js";
 import { ranksOf, topBoards } from "../leaderboard.js";
 
+const RUN_STATUSES = ["ready", "out", "won", "lost", "cashed"];
+
 function sanitizeName(raw: unknown): string {
   return typeof raw === "string" ? raw.slice(0, NAME_MAX) : "";
 }
@@ -117,6 +119,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     leaveBay: (client: Client) => this.parties.leave(client.sessionId),
     createParty: (client: Client, msg: unknown) => this.parties.create(client, (msg ?? {}) as object),
     cancelParty: (client: Client) => this.parties.cancel(client),
+    startTutorial: (client: Client) => this.parties.tutorial(client),
 
     // --- The run: which wagon the player is on; team events to their own party only ------
     runState: (client: Client, msg: { wagon?: unknown }) => {
@@ -141,13 +144,27 @@ export class WorldRoom extends Room<{ state: WorldState }> {
         }
       }
     },
+    // Where the player is in the run: "ready" (loaded, riding), "out" (shot a passenger: spectating),
+    // "won" / "lost" / "cashed" (results screen; cashed = stepped off at a station stop with the
+    // streak pot). "loading" is set by the server when the party departs.
+    runStatus: (client: Client, msg: { status?: unknown }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || p.scene !== "run" || typeof msg?.status !== "string" || !RUN_STATUSES.includes(msg.status)) return;
+      p.run = msg.status;
+    },
+    // Results screen: this player votes to ride again with the same party (party.ts).
+    rideAgain: (client: Client, msg: unknown) => this.parties.rideAgain(client.sessionId, (msg ?? {}) as object),
     // Back in the lobby (run over, or quit).
     leaveRun: (client: Client) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
+      const party = p.party;
       p.scene = "lobby";
       p.party = "";
       p.wagon = 0;
+      p.run = "";
+      p.again = false;
+      this.parties.checkAgain(party); // the rest may all have voted to ride again
     },
   };
 
@@ -234,7 +251,9 @@ export class WorldRoom extends Room<{ state: WorldState }> {
   // Drops a session's per-connection bookkeeping.
   private forgetSession(sessionId: string) {
     this.parties.leave(sessionId);
+    const party = this.state.players.get(sessionId)?.party ?? "";
     this.state.players.delete(sessionId);
+    this.parties.checkAgain(party);
     this.userIds.delete(sessionId);
     this.identified.delete(sessionId);
     this.loaded.delete(sessionId);
