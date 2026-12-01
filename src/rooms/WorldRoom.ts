@@ -2,7 +2,9 @@ import { Room, Client, CloseCode } from "colyseus";
 import { WorldState, PlayerState } from "./schema/WorldState.js";
 import {
   AVATAR_MAX_LEN,
+  AD,
   GUEST_ID_PREFIX,
+  ID_PATTERN,
   LEADERBOARD_EVERY_MS,
   NAME_MAX,
   PARTY_TICK_MS,
@@ -17,6 +19,9 @@ import { Parties } from "../party.js";
 import { getPlayers, type PlayerDoc } from "../db.js";
 import { boardMirrors, sanitizeProgress } from "../sanitize.js";
 import { ranksOf, topBoards } from "../leaderboard.js";
+import { AdGate, verifyAdToken } from "../boxity/ads.js";
+import { attachMirror, detachMirror, updateMirror, type Mirror } from "../boxity/mirror.js";
+import { badgeCheck, badgeJoin } from "../boxity/index.js";
 
 const RUN_STATUSES = ["ready", "out", "won", "lost", "cashed"];
 
@@ -50,7 +55,10 @@ export class WorldRoom extends Room<{ state: WorldState }> {
 
   // sessionId -> user id (Bloxity id). Deliberately NOT part of WorldState: it only gates this
   // room's own Mongo reads/writes. Guests have no entry.
+  private adGate = new AdGate();
   userIds = new Map<string, string>();
+  // Boxity counters mirror of each signed-in session (stats, leaderboards, badges).
+  private mirrorOf = new Map<string, { userId: string; m: Mirror }>();
 
   // sessionIds that already got a progress/noProgress answer for their current identity.
   private identified = new Set<string>();
@@ -89,6 +97,11 @@ export class WorldRoom extends Room<{ state: WorldState }> {
           },
           { upsert: true },
         );
+        const held = this.mirrorOf.get(client.sessionId);
+        if (held && held.userId === userId) {
+          updateMirror(held.m, { wins: mirrors.wins, bestWagon: mirrors.bestWagon, found: mirrors.found, coinsEarned: mirrors.coinsEarned });
+          void badgeCheck(held.m);
+        }
       } catch (err) {
         console.warn("[WorldRoom] saveProgress failed", err);
       }
@@ -108,6 +121,36 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
       this.applyPose(p, msg);
+    },
+    // A Boxity emote pick, relayed to everyone else (clients play the catalogue clip they know by id).
+    emote: (client: Client, msg: { id?: unknown }) => {
+      if (!this.state.players.get(client.sessionId) || typeof msg?.id !== "string" || !ID_PATTERN.test(msg.id)) return;
+      this.broadcast("emote", { id: msg.id, from: client.sessionId }, { except: client });
+    },
+    // A rewarded ad finished on the client: check its token with Boxity, then tell the client to grant
+    // the Free Chest bonus (the save is client-authoritative, so the server never writes coins itself).
+    adReward: async (client: Client, msg: { placement?: unknown; kind?: unknown; token?: unknown; nonce?: unknown }) => {
+      const nonce = typeof msg?.nonce === "string" ? msg.nonce.slice(0, 32) : "";
+      const kind = typeof msg?.kind === "string" ? msg.kind : "";
+      const deny = (reason: string) => client.send("adResult", { ok: false, kind, nonce, reason });
+      if (msg?.placement !== AD.placement || !(AD.kinds as readonly string[]).includes(kind)) return deny("placement");
+      const userId = this.userIds.get(client.sessionId);
+      if (!userId || !this.loaded.has(client.sessionId)) return deny("guest");
+      const token = typeof msg?.token === "string" ? msg.token : "";
+      if (token.length < 8 || token.length > 4096) return deny("token");
+      const why = this.adGate.check(client.sessionId);
+      if (why) return deny(why);
+      let valid = false;
+      try {
+        valid = await verifyAdToken(token);
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        this.adGate.refund(client.sessionId);
+        return deny("token");
+      }
+      client.send("adResult", { ok: true, kind, nonce });
     },
     setAvatar: (client: Client, msg: { avatar?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
@@ -248,12 +291,21 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     }
   }
 
+  private dropMirror(sessionId: string) {
+    const held = this.mirrorOf.get(sessionId);
+    if (!held) return;
+    detachMirror(held.userId);
+    this.mirrorOf.delete(sessionId);
+  }
+
   // Drops a session's per-connection bookkeeping.
   private forgetSession(sessionId: string) {
     this.parties.leave(sessionId);
     const party = this.state.players.get(sessionId)?.party ?? "";
     this.state.players.delete(sessionId);
     this.parties.checkAgain(party);
+    this.dropMirror(sessionId);
+    this.adGate.forget(sessionId);
     this.userIds.delete(sessionId);
     this.identified.delete(sessionId);
     this.loaded.delete(sessionId);
@@ -271,6 +323,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     if (userId === prev && this.identified.has(client.sessionId)) return;
     this.identified.add(client.sessionId);
     this.loaded.delete(client.sessionId); // no writes until the new identity's save is read
+    this.dropMirror(client.sessionId);
     p.signedIn = !!userId;
 
     if (userId) {
@@ -320,6 +373,12 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     if (this.state.players.get(client.sessionId) !== p || (this.userIds.get(client.sessionId) ?? "") !== userId) return;
 
     this.loaded.add(client.sessionId);
+    if (userId) {
+      this.dropMirror(client.sessionId);
+      const m = attachMirror(userId, doc);
+      this.mirrorOf.set(client.sessionId, { userId, m });
+      badgeJoin(m);
+    }
     const serverTime = Date.now();
     if (!doc) client.send("noProgress", { serverTime });
     else client.send("progress", { ...(sanitizeProgress(doc) ?? {}), serverTime });

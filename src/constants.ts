@@ -65,3 +65,7 @@ export const AVATAR_MAX_LEN = 8 * 1024; // Bloxity equipped-avatar JSON, relayed
 export const POSE_LIMIT = 2000; // |x|, |y|, |z| in metres (the lobby is ~70 m, the wagon at x=260)
 export const SPEED_MAX = 60;
 export const WAGON_INDEX_MAX = 250; // endless runs keep counting wagons
+
+// Rewarded ad at the Free Chest (client config.js AD_REWARD): the server checks Boxity's reward token,
+// then tells the client to grant the bonus. "early" opens the chest before its cooldown, "double" pays it twice.
+export const AD = { placement: "free-chest", cooldownMs: 30_000, maxPerSession: 12, kinds: ["early", "double"] as const };
