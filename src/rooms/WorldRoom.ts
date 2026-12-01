@@ -24,6 +24,8 @@ import { attachMirror, detachMirror, updateMirror, type Mirror } from "../boxity
 import { badgeCheck, badgeJoin } from "../boxity/index.js";
 
 const RUN_STATUSES = ["ready", "out", "won", "lost", "cashed"];
+// Still hunting: a player in one of these who leaves the run frees a seat (lighter next wagons).
+const HUNTING = ["loading", "ready"];
 
 function sanitizeName(raw: unknown): string {
   return typeof raw === "string" ? raw.slice(0, NAME_MAX) : "";
@@ -193,7 +195,10 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     runStatus: (client: Client, msg: { status?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p || p.scene !== "run" || typeof msg?.status !== "string" || !RUN_STATUSES.includes(msg.status)) return;
+      const wasHunting = HUNTING.includes(p.run);
       p.run = msg.status;
+      // Cashing out at a station stop steps off the train: the team rides on with one seat fewer.
+      if (wasHunting && msg.status === "cashed") this.parties.seatLost(p.party, p.username, client.sessionId);
     },
     // Results screen: this player votes to ride again with the same party (party.ts).
     rideAgain: (client: Client, msg: unknown) => this.parties.rideAgain(client.sessionId, (msg ?? {}) as object),
@@ -202,11 +207,13 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
       const party = p.party;
+      const quit = p.scene === "run" && HUNTING.includes(p.run);
       p.scene = "lobby";
       p.party = "";
       p.wagon = 0;
       p.run = "";
       p.again = false;
+      if (quit) this.parties.seatLost(party, p.username); // quit mid-run: the team rides lighter
       this.parties.checkAgain(party); // the rest may all have voted to ride again
     },
   };
@@ -301,8 +308,11 @@ export class WorldRoom extends Room<{ state: WorldState }> {
   // Drops a session's per-connection bookkeeping.
   private forgetSession(sessionId: string) {
     this.parties.leave(sessionId);
-    const party = this.state.players.get(sessionId)?.party ?? "";
+    const gone = this.state.players.get(sessionId);
+    const party = gone?.party ?? "";
+    const quit = !!gone && gone.scene === "run" && HUNTING.includes(gone.run);
     this.state.players.delete(sessionId);
+    if (quit) this.parties.seatLost(party, gone!.username); // gone for good mid-run
     this.parties.checkAgain(party);
     this.dropMirror(sessionId);
     this.adGate.forget(sessionId);

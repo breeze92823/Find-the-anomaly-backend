@@ -69,6 +69,10 @@ export class Parties {
   private friends = new Map<number, Set<string>>();
   // party id -> the run options of a Ride Again vote in progress.
   private again = new Map<string, RideOptions>();
+  // party id -> the party size the next wagons are dressed for. Starts at the size at departure and
+  // drops by one each time a teammate who was still hunting leaves the run (quits, cashes out at a
+  // station stop, or is gone for good). Players who are out (wrong shot) do not change it.
+  private seats = new Map<string, number>();
 
   constructor(private host: PartyHost) {
     for (let i = 0; i < BAY_COUNT; i++) host.state.bays.push(new BayState());
@@ -233,6 +237,7 @@ export class Parties {
       friends: o.friendsOnly ? members.length - 1 : 0,
       members: names,
     };
+    this.seats.set(partyId, members.length);
     for (const sid of members) {
       const p = this.player(sid)!;
       p.party = partyId;
@@ -263,6 +268,7 @@ export class Parties {
   // Everyone of this party still on the run (and connected) has voted: they ride again. Also called
   // when someone leaves the run, since the rest may all have voted already.
   checkAgain(party: string): void {
+    if (party && this.seats.has(party) && !this.mates(party).length) this.seats.delete(party);
     if (!party || !this.again.has(party)) return;
     const mates: string[] = [];
     this.host.state.players.forEach((p, sid) => {
@@ -273,5 +279,31 @@ export class Parties {
     const o = this.again.get(party)!;
     this.again.delete(party);
     this.board(mates, o);
+  }
+
+  // Everyone of this party still in scene "run" (except `but`).
+  private mates(party: string, but = ""): string[] {
+    const out: string[] = [];
+    this.host.state.players.forEach((p, sid) => {
+      if (sid !== but && p.party === party && p.scene === "run") out.push(sid);
+    });
+    return out;
+  }
+
+  // A teammate who was still hunting left the run (`name`; `but` = their session if it is still in
+  // the party, e.g. cashing out). The rest get `team { type: "left", from, size, at }`: wagons from
+  // index `at` on are dressed for `size` players. `at` is one past the furthest wagon any of them has
+  // booted, so no teammate is already in a car that would now be dressed differently.
+  seatLost(party: string, name: string, but = ""): void {
+    const size = this.seats.get(party);
+    if (!party || size === undefined) return;
+    const mates = this.mates(party, but);
+    if (!mates.length) return void this.seats.delete(party);
+    const next = Math.max(1, size - 1);
+    this.seats.set(party, next);
+    let at = 0;
+    for (const sid of mates) at = Math.max(at, (this.player(sid)!.wagon | 0) + 1);
+    const msg = { type: "left", from: name || "Player", size: next, at };
+    for (const sid of mates) send(this.host.clientOf(sid), "team", msg);
   }
 }

@@ -2,6 +2,7 @@ import assert from "assert";
 import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
+import { FULL_DEPART_MS, PARTY_TICK_MS } from "../src/constants.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
@@ -197,6 +198,44 @@ describe("parties", () => {
     await sleep(60);
     assert.deepStrictEqual(got.b, [{ type: "kill", wagon: 2, index: 1, from: "Jaye" }]);
     assert.strictEqual(got.o.length, 0);
+  });
+
+  it("frees a seat for the next wagons when a teammate still hunting leaves, not when an out one does", async () => {
+    const room = await colyseus.createRoom<WorldState>("world", {});
+    const a = await colyseus.connectTo(room, { userId: "guest-a", username: "Jaye" });
+    const b = await colyseus.connectTo(room, { userId: "guest-b", username: "Bo" });
+    const c = await colyseus.connectTo(room, { userId: "guest-c", username: "Cy" });
+    const d = await colyseus.connectTo(room, { userId: "guest-d", username: "Di" });
+    const left: any[] = [];
+    let partyId = "";
+    for (const x of [a, b, c, d]) quiet(x);
+    a.onMessage("team", (m: any) => m.type === "left" && left.push(m));
+    a.onMessage("board", (m: any) => (partyId = m.partyId));
+    a.send("enterBay", { bay: 3 });
+    await sleep(50);
+    a.send("createParty", { size: 4, difficulty: "normal", endless: false, friendsOnly: false });
+    await sleep(50);
+    for (const x of [b, c, d]) x.send("enterBay", { bay: 3 });
+    await sleep(FULL_DEPART_MS + 2 * PARTY_TICK_MS + 100);
+    assert.ok(partyId);
+    for (const x of [a, b, c, d]) x.send("runStatus", { status: "ready" });
+    a.send("runState", { wagon: 2 });
+    b.send("runState", { wagon: 4 });
+    d.send("runStatus", { status: "out" });
+    await sleep(60);
+
+    b.send("leaveRun"); // quits while hunting: wagons past the furthest one reached get lighter
+    await sleep(60);
+    assert.deepStrictEqual(left, [{ type: "left", from: "Bo", size: 3, at: 3 }]);
+    d.send("leaveRun"); // already out (wrong shot): changes nothing
+    await sleep(60);
+    assert.strictEqual(left.length, 1);
+    c.send("runStatus", { status: "cashed" }); // steps off at a station stop
+    await sleep(60);
+    assert.deepStrictEqual(left[1], { type: "left", from: "Cy", size: 2, at: 3 });
+    await c.leave();
+    await sleep(60);
+    assert.strictEqual(left.length, 2); // already counted when cashing out
   });
 
   it("tracks run status and boards the party again once everyone still riding votes Ride Again", async () => {
