@@ -1,35 +1,60 @@
 import { schema, t, type SchemaType } from "@colyseus/schema";
 
-// The live roster: who is in the room. Durable progress lives in Mongo (src/db.ts).
-// To sync something new about a player, add a field here and accept it in a WorldRoom message.
+// The live roster: who is in the room, where they stand and what they look like. Durable progress
+// lives in Mongo (src/db.ts). To sync something new about a player, add a field here and accept it
+// in a WorldRoom message.
 export const PlayerState = schema(
   {
     username: t.string().default(""), // client-reported Bloxity displayName/username, not validated
     signedIn: t.boolean().default(false), // has a Bloxity id: only signed-in players are saved
-    pfp: t.string().default(""), // Bloxity profile picture URL ("" = none), for the others' racer heads
-    racing: t.boolean().default(false), // in a race right now (`race` message)
-    distance: t.float64().default(0), // this race's distance so far, studs
-    // Presence (presence.ts, `pose` / `loadout` / `setAvatar`): what the others draw in the world.
-    x: t.float64().default(0), // feet position in track coordinates (z minus the race scroll)
-    y: t.float64().default(0),
-    z: t.float64().default(0),
-    yaw: t.float32().default(0), // heading, rad (PI = facing the gate)
-    speed: t.float32().default(0), // m/s, for flames and dead reckoning
-    boat: t.string().default(""), // equipped catalog ids (client config.js), "" = none / default
-    engine: t.string().default(""),
-    trail: t.string().default(""),
-    partner: t.string().default(""),
-    pets: t.string().default(""), // equipped pets "kind:tier,kind:tier"
-    world: t.string().default(""), // the world the player is in (client WORLDS id), "" = the start world
-    avatar: t.string().default(""), // Bloxity look JSON { equipped, proportions, skin }, "" = default
+    pfp: t.string().default(""), // Bloxity profile picture URL ("" = none)
+    // Presence (message `pose`, ~10/s). Feet position in the scene the player is in: the lobby hall,
+    // or the run's wagon scene (only teammates on the same wagon are drawn there).
+    x: t.float32().default(0),
+    y: t.float32().default(0),
+    z: t.float32().default(0),
+    yaw: t.float32().default(0),
+    speed: t.float32().default(0), // horizontal m/s (drives the run animation)
+    air: t.boolean().default(false), // airborne (jump pose)
+    avatar: t.string().default(""), // Bloxity equipped-avatar JSON ("" = default look), message `setAvatar`
+    // Where the player is: "lobby", or "run" (riding the train with their party).
+    scene: t.string().default("lobby"),
+    // The party this player rides with ("" = none). Set by the server when a bay departs.
+    party: t.string().default(""),
+    wagon: t.uint8().default(0), // 0-based wagon of the run (message `runState`)
+    bay: t.int8().default(-1), // platform bay (0-based) the player is waiting in, -1 = none
   },
   "PlayerState",
 );
 export type PlayerState = SchemaType<typeof PlayerState>;
 
+// One platform bay in the lobby (party.ts). phase:
+//   "empty"     nobody waiting ("PLATFORM n / STEP IN TO START A PARTY")
+//   "deciding"  the leader has the Create Party window open ("NAME'S PARTY / DECIDING...")
+//   "open"      waiting for players until departAt ("NAME'S PARTY / HARD · 2/4 PLAYERS · OPEN")
+export const BayState = schema(
+  {
+    phase: t.string().default("empty"),
+    leader: t.string().default(""), // sessionId
+    leaderName: t.string().default(""),
+    size: t.uint8().default(1), // party size picked by the leader (1-4)
+    count: t.uint8().default(0), // players standing in the bay
+    difficulty: t.string().default("normal"),
+    endless: t.boolean().default(false),
+    friendsOnly: t.boolean().default(false),
+    startAt: t.uint8().default(1), // 1-based wagon the run starts at (checkpoint)
+    departAt: t.float64().default(0), // server epoch ms ("DEPARTS IN n")
+    cancelAt: t.float64().default(0), // server epoch ms the deciding window auto-cancels
+  },
+  "BayState",
+);
+export type BayState = SchemaType<typeof BayState>;
+
 export const WorldState = schema(
   {
     players: t.map(PlayerState), // keyed by sessionId
+    bays: t.array(BayState), // BAY_COUNT platform bays
+    serverTime: t.float64().default(0), // server epoch ms, refreshed every party tick (client clock offset)
   },
   "WorldState",
 );

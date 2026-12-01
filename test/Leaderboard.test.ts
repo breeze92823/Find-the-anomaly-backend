@@ -22,9 +22,9 @@ describe("leaderboard", () => {
 
   it("sends the top saved players per stat and the player's own ranks after the load", async () => {
     const seed = [
-      doc("u1", { username: "Ann", rebirths: 3, trophies: 500, energy: 10, playtime: 60 }),
-      doc("u2", { username: "Bo", rebirths: 9, trophies: 100, playtime: 7200 }),
-      ...Array.from({ length: 15 }, (_, i) => doc(`x${i}`, { username: `P${i}`, trophies: 1000 + i })),
+      doc("u1", { username: "Ann", coinsEarned: 500, wins: 3, bestWagon: 4, found: 10 }),
+      doc("u2", { username: "Bo", coinsEarned: 100, wins: 9, bestWagon: 10 }),
+      ...Array.from({ length: 8 }, (_, i) => doc(`x${i}`, { username: `P${i}`, coinsEarned: 1000 + i })),
     ];
     const fake = fakePlayers(seed);
     __setPlayersForTest(fake);
@@ -33,32 +33,28 @@ describe("leaderboard", () => {
     let got: any = null;
     c.onMessage("leaderboard", (m: any) => (got = m));
     c.onMessage("progress", () => {});
-    c.onMessage("spins", () => {});
-    c.onMessage("daily", () => {});
     fake.release();
     await sleep(200);
     assert.ok(got, "leaderboard sent after the load");
-    assert.deepStrictEqual(got.boards.rebirths, [{ name: "Bo", value: 9 }, { name: "Ann", value: 3 }]);
-    assert.strictEqual(got.boards.trophies.length, LEADERBOARD_SIZE);
-    assert.deepStrictEqual(got.boards.trophies[0], { name: "P14", value: 1014 });
-    assert.deepStrictEqual(got.boards.energy, [{ name: "Ann", value: 10 }], "players without a score are left out");
-    assert.strictEqual(got.boards.playtime[0].name, "Bo");
-    assert.deepStrictEqual(got.ranks, { rebirths: 2, trophies: 16, energy: 1, playtime: 2 });
+    assert.deepStrictEqual(got.boards.wins, [{ name: "Bo", value: 9 }, { name: "Ann", value: 3 }]);
+    assert.strictEqual(got.boards.coins.length, LEADERBOARD_SIZE);
+    assert.deepStrictEqual(got.boards.coins[0], { name: "P7", value: 1007 });
+    assert.deepStrictEqual(got.boards.found, [{ name: "Ann", value: 10 }], "players without a score are left out");
+    assert.strictEqual(got.boards.wagon[0].name, "Bo");
+    assert.deepStrictEqual(got.ranks, { coins: 9, wins: 2, wagon: 2, found: 1 });
   });
 
   it("gives a player with no save the lists and no ranks", async () => {
-    const fake = fakePlayers([doc("u1", { username: "Ann", rebirths: 3 })]);
+    const fake = fakePlayers([doc("u1", { username: "Ann", wins: 3 })]);
     __setPlayersForTest(fake);
     const room = await colyseus.createRoom<WorldState>("world", {});
     const c = await colyseus.connectTo(room, { userId: "u9", username: "New" });
     let got: any = null;
     c.onMessage("leaderboard", (m: any) => (got = m));
     c.onMessage("noProgress", () => {});
-    c.onMessage("spins", () => {});
-    c.onMessage("daily", () => {});
     fake.release();
     await sleep(200);
-    assert.deepStrictEqual(got?.boards.rebirths, [{ name: "Ann", value: 3 }]);
-    assert.deepStrictEqual(got?.ranks, { rebirths: null, trophies: null, energy: null, playtime: null });
+    assert.deepStrictEqual(got?.boards.wins, [{ name: "Ann", value: 3 }]);
+    assert.deepStrictEqual(got?.ranks, { coins: null, wins: null, wagon: null, found: null });
   });
 });
