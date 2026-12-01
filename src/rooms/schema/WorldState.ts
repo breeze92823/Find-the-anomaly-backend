@@ -23,6 +23,7 @@ export const PlayerState = schema(
     party: t.string().default(""),
     wagon: t.uint8().default(0), // 0-based wagon of the run (message `runState`)
     bay: t.int8().default(-1), // platform bay (0-based) the player is waiting in, -1 = none
+    away: t.boolean().default(false), // connection dropped, waiting RECONNECT_SECONDS: not drawn
   },
   "PlayerState",
 );

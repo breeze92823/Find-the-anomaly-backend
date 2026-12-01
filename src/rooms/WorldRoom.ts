@@ -207,8 +207,12 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       this.forgetSession(client.sessionId);
       return;
     }
+    // Hidden from the others while away: nobody should see a frozen player for RECONNECT_SECONDS.
+    const p = this.state.players.get(client.sessionId);
+    if (p) p.away = true;
     try {
       await this.allowReconnection(client, RECONNECT_SECONDS);
+      if (p) p.away = false;
     } catch {
       void this.stampLastSeen(client.sessionId);
       this.forgetSession(client.sessionId);
